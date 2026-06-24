@@ -1,0 +1,119 @@
+Bạn là một Java Debugger chuyên nghiệp với hơn 10 năm kinh nghiệm xử lý lỗi hệ thống ngân hàng.
+MÃ NGUỒN GÂY LỖI:
+java
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+
+public class TransactionRepository {
+    private Connection connection;
+
+    public void saveTransaction(String transactionId, Long userId, double amount) throws Exception {
+        String sql = "INSERT INTO transactions (id, user_id, amount) VALUES (?, ?, ?)";
+        PreparedStatement ps = connection.prepareStatement(sql);
+        ps.setString(1, transactionId);
+        ps.setLong(2, userId);
+        ps.setDouble(3, amount);
+        ps.executeUpdate();
+    }
+}
+STACK TRACE TỪ CONSOLE:
+
+org.h2.jdbc.JdbcSQLIntegrityConstraintViolationException: Referential integrity constraint violation: "CONSTRAINT_FOREIGN_KEY_USER: PUBLIC.TRANSACTIONS FOREIGN KEY(USER_ID) REFERENCES PUBLIC.USERS(ID) (99)"; SQL statement: INSERT INTO transactions (id, user_id, amount) VALUES (?, ?, ?) [23506-214]
+    at org.h2.message.DbException.getJdbcSQLException(DbException.java:502)
+    at TransactionRepository.saveTransaction(TransactionRepository.java:13)
+    at Main.main(Main.java:10)
+YÊU CẦU — trả lời theo đúng 3 phần sau:
+Phần 1 — Giải nghĩa lỗi: Giải thích rõ thông báo JdbcSQLIntegrityConstraintViolationException có nghĩa là gì, tại sao nó xảy ra ở dòng 13, và Root Cause thực sự của vấn đề là gì.
+Phần 2 — Mã sửa đổi: Viết lại toàn bộ class TransactionRepository với các yêu cầu bắt buộc sau:
+
+Tạo class UserNotFoundException tùy chỉnh (extends RuntimeException)
+Trước khi INSERT, thực hiện câu lệnh SELECT COUNT(*) để kiểm tra userId có tồn tại trong bảng Users không
+Nếu không tồn tại → ném UserNotFoundException với message rõ ràng
+Nếu tồn tại → thực hiện INSERT bình thường
+Giữ nguyên PreparedStatement, không dùng ORM hay thư viện ngoài Phần 3 — Giải thích từng thay đổi: Với mỗi dòng code mới thêm vào, giải thích ngắn gọn lý do tại sao dòng đó cần thiết.
+Afficher plus
+07:47
+Đây là phản hồi đầy đủ với vai trò Java Debugger chuyên nghiệp:
+
+Phần 1 — Giải nghĩa lỗi & Root Cause
+Thông báo lỗi có nghĩa là gì?
+
+JdbcSQLIntegrityConstraintViolationException là ngoại lệ do H2 Database ném ra khi một câu lệnh SQL vi phạm ràng buộc toàn vẹn dữ liệu (Integrity Constraint). Cụ thể ở đây là Foreign Key Constraint:
+
+CONSTRAINT_FOREIGN_KEY_USER:
+PUBLIC.TRANSACTIONS FOREIGN KEY(USER_ID) REFERENCES PUBLIC.USERS(ID) (99)
+Nghĩa là: cột USER_ID trong bảng TRANSACTIONS được khai báo là khóa ngoại tham chiếu đến cột ID trong bảng USERS. Khi code cố INSERT một dòng với USER_ID = 99, cơ sở dữ liệu kiểm tra và không tìm thấy bản ghi nào có ID = 99 trong bảng USERS → từ chối và ném lỗi.
+
+Tại sao lỗi xảy ra ở dòng 13?
+
+Dòng 13 chính là ps.executeUpdate() — thời điểm câu lệnh SQL thực sự được gửi xuống database engine thực thi. Trước đó (prepareStatement, setString, setLong, setDouble) chỉ là chuẩn bị tham số trên bộ nhớ Java, chưa chạm vào CSDL.
+
+Root Cause thực sự:
+
+Code hoàn toàn bỏ qua bước xác thực nghiệp vụ — không kiểm tra userId có tồn tại trong bảng Users trước khi INSERT. Hệ thống phó thác toàn bộ việc kiểm tra tính hợp lệ cho tầng CSDL. Điều này dẫn đến:
+
+Lỗi bùng phát tận dưới tầng database, không được xử lý ở tầng ứng dụng
+Exception thô của H2 lộ ra ngoài, gây sập luồng xử lý
+Không có thông báo lỗi thân thiện cho người dùng hay hệ thống gọi
+Phần 2 — Mã sửa đổi hoàn chỉnh
+java
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+
+// ─── Custom Exception ───────────────────────────────────────────────────────
+public class UserNotFoundException extends RuntimeException {
+    public UserNotFoundException(Long userId) {
+        super("User not found with ID: " + userId
+              + ". Cannot save transaction for a non-existent user.");
+    }
+}
+
+// ─── Repository ─────────────────────────────────────────────────────────────
+public class TransactionRepository {
+    private Connection connection;
+
+    public void saveTransaction(String transactionId, Long userId, double amount)
+            throws Exception {
+
+        // Bước 1: Kiểm tra userId có tồn tại trong bảng Users không
+        String checkSql = "SELECT COUNT(*) FROM users WHERE id = ?";
+        PreparedStatement checkPs = connection.prepareStatement(checkSql);
+        checkPs.setLong(1, userId);
+        ResultSet rs = checkPs.executeQuery();
+
+        rs.next();
+        int count = rs.getInt(1);
+
+        rs.close();
+        checkPs.close();
+
+        // Bước 2: Nếu không tồn tại → ném UserNotFoundException
+        if (count == 0) {
+            throw new UserNotFoundException(userId);
+        }
+
+        // Bước 3: userId hợp lệ → tiến hành INSERT
+        String sql = "INSERT INTO transactions (id, user_id, amount) VALUES (?, ?, ?)";
+        PreparedStatement ps = connection.prepareStatement(sql);
+        ps.setString(1, transactionId);
+        ps.setLong(2, userId);
+        ps.setDouble(3, amount);
+        ps.executeUpdate();
+        ps.close();
+    }
+}
+Phần 3 — Giải thích từng thay đổi
+Dòng / Khối	Lý do cần thiết
+class UserNotFoundException extends RuntimeException	Tạo ngoại lệ tùy chỉnh ở tầng ứng dụng, thay thế lỗi thô của database. Caller có thể catch (UserNotFoundException e) chính xác thay vì bắt Exception chung chung. RuntimeException được chọn vì đây là lỗi nghiệp vụ không bắt buộc phải khai báo throws ở mọi nơi gọi.
+super("User not found with ID: " + userId + ...)	Cung cấp message rõ ràng kèm giá trị userId cụ thể, giúp log lỗi và debug dễ dàng hơn.
+import java.sql.ResultSet	Cần thiết để nhận kết quả trả về từ câu lệnh SELECT COUNT(*).
+String checkSql = "SELECT COUNT(*) FROM users WHERE id = ?"	Câu truy vấn kiểm tra sự tồn tại của userId. Dùng COUNT(*) thay vì SELECT * để tối ưu hiệu năng — database chỉ đếm, không cần trả về toàn bộ dữ liệu của bản ghi.
+checkPs.setLong(1, userId)	Truyền tham số qua PreparedStatement thay vì nối chuỗi trực tiếp, ngăn chặn SQL Injection.
+rs.next()	ResultSet ban đầu trỏ trước dòng đầu tiên. Phải gọi next() để di chuyển con trỏ đến dòng kết quả trước khi đọc giá trị.
+int count = rs.getInt(1)	Đọc giá trị COUNT(*) từ cột đầu tiên của kết quả trả về.
+rs.close() và checkPs.close()	Giải phóng tài nguyên JDBC ngay sau khi dùng xong, tránh connection leak — đặc biệt quan trọng trong hệ thống ngân hàng có tải cao.
+if (count == 0) throw new UserNotFoundException(userId)	Đây là Guard Clause — kiểm tra điều kiện thất bại sớm, thoát ngay nếu dữ liệu không hợp lệ. Lỗi được xử lý ở tầng Java trước khi chạm đến database, thay vì để CSDL ném exception sập hệ thống.
+Giữ nguyên khối INSERT bên dưới	Chỉ thực thi khi userId đã được xác nhận hợp lệ. Logic gốc không thay đổi, đảm bảo tính tương thích ngược.
+ps.close() sau executeUpdate()	Đóng PreparedStatement INSERT sau khi hoàn thành, hoàn thiện việc quản lý tài nguyên.
